@@ -1,3 +1,4 @@
+
 package com.parcelmapai
 
 import android.app.Activity
@@ -6,8 +7,10 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.graphics.RectF
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.widget.*
 import android.net.Uri
@@ -15,13 +18,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
 
 class MainActivity : Activity() {
 
     private lateinit var info: TextView
     private lateinit var nameInput: EditText
     private lateinit var utmInput: EditText
-    private lateinit var imageView: ImageView
+    private lateinit var imageView: ZoomImageView
     private lateinit var pointSpinner: Spinner
 
     private var imageUri: Uri? = null
@@ -71,22 +76,31 @@ class MainActivity : Activity() {
             }
         }
 
-        imageView = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            adjustViewBounds = true
+        imageView = ZoomImageView(this).apply {
             setBackgroundColor(0xFFEAEAEA.toInt())
             contentDescription = "عکس هوایی"
+
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(420)
             )
-            setOnTouchListener { _, event ->
-                if (event.action == MotionEvent.ACTION_UP) {
-                    markPoint(event.x, event.y)
-                    true
-                } else {
-                    true
-                }
+
+            onImageTap = { x, y ->
+                markPoint(x, y)
+            }
+        }
+
+        val zoomInfo = TextView(this).apply {
+            text = "بزرگ‌نمایی: دو انگشت را باز و بسته کن؛ برای حرکت عکس، آن را بکش."
+            textSize = 13f
+            setPadding(0, 8, 0, 8)
+        }
+
+        val resetButton = Button(this).apply {
+            text = "بازگشت به اندازه اولیه عکس"
+            setOnClickListener {
+                imageView.resetZoom()
+                info.text = "اندازه عکس به حالت اولیه بازگشت."
             }
         }
 
@@ -110,7 +124,9 @@ class MainActivity : Activity() {
 
         val addButton = Button(this).apply {
             text = "ثبت نقطه کنترل جدید"
-            setOnClickListener { savePoint() }
+            setOnClickListener {
+                savePoint()
+            }
         }
 
         val saveButton = Button(this).apply {
@@ -125,6 +141,8 @@ class MainActivity : Activity() {
         content.addView(info)
         content.addView(photoButton)
         content.addView(imageView)
+        content.addView(zoomInfo)
+        content.addView(resetButton)
         content.addView(pointTitle)
         content.addView(pointSpinner)
         content.addView(nameInput)
@@ -169,7 +187,9 @@ class MainActivity : Activity() {
         }
 
         val values = utm.split(",")
-        if (values.size != 2 ||
+
+        if (
+            values.size != 2 ||
             values[0].trim().toDoubleOrNull() == null ||
             values[1].trim().toDoubleOrNull() == null
         ) {
@@ -191,7 +211,8 @@ class MainActivity : Activity() {
         refreshPointList()
         pointSpinner.setSelection(pointsArray.length() - 1)
 
-        info.text = "نقطه جدید ثبت شد. حالا آن را از فهرست انتخاب کن و روی عکس لمس کن."
+        info.text =
+            "نقطه جدید ثبت شد. آن را از فهرست انتخاب کن و روی عکس لمس کن."
     }
 
     private fun refreshPointList() {
@@ -199,8 +220,15 @@ class MainActivity : Activity() {
 
         for (i in 0 until pointsArray.length()) {
             val point = pointsArray.getJSONObject(i)
+
             val name = point.optString("name", "نقطه ${i + 1}")
-            val pixel = if (point.has("pixelX")) " — محل عکس ثبت شده" else " — محل عکس ثبت نشده"
+
+            val pixel = if (point.has("pixelX")) {
+                " — محل عکس ثبت شده"
+            } else {
+                " — محل عکس ثبت نشده"
+            }
+
             names.add(name + pixel)
         }
 
@@ -213,13 +241,16 @@ class MainActivity : Activity() {
             android.R.layout.simple_spinner_item,
             names
         )
+
         adapter.setDropDownViewResource(
             android.R.layout.simple_spinner_dropdown_item
         )
+
         pointSpinner.adapter = adapter
 
         pointSpinner.onItemSelectedListener =
             object : AdapterView.OnItemSelectedListener {
+
                 override fun onItemSelected(
                     parent: AdapterView<*>?,
                     view: View?,
@@ -227,17 +258,22 @@ class MainActivity : Activity() {
                     id: Long
                 ) {
                     selectedPoint = position
+
                     if (position < pointsArray.length()) {
                         val p = pointsArray.getJSONObject(position)
-                        info.text = "نقطه انتخاب‌شده: ${p.optString("name")}"
+                        info.text =
+                            "نقطه انتخاب‌شده: ${p.optString("name")}"
                     }
                 }
 
-                override fun onNothingSelected(parent: AdapterView<*>?) {}
+                override fun onNothingSelected(
+                    parent: AdapterView<*>?
+                ) {}
             }
     }
 
     private fun markPoint(touchX: Float, touchY: Float) {
+
         if (imageView.drawable == null) {
             info.text = "ابتدا عکس هوایی را انتخاب کن."
             return
@@ -249,6 +285,7 @@ class MainActivity : Activity() {
         }
 
         val inverse = Matrix()
+
         if (!imageView.imageMatrix.invert(inverse)) {
             info.text = "امکان محاسبه محل لمس وجود ندارد."
             return
@@ -261,7 +298,10 @@ class MainActivity : Activity() {
         val bitmapY = coords[1]
 
         val drawable = imageView.drawable
-        if (bitmapX < 0 || bitmapY < 0 ||
+
+        if (
+            bitmapX < 0 ||
+            bitmapY < 0 ||
             bitmapX >= drawable.intrinsicWidth ||
             bitmapY >= drawable.intrinsicHeight
         ) {
@@ -273,16 +313,19 @@ class MainActivity : Activity() {
         val originalY = (bitmapY * sampleSize).toLong()
 
         val point = pointsArray.getJSONObject(selectedPoint)
+
         point.put("pixelX", originalX)
         point.put("pixelY", originalY)
 
         savePoints()
+
         refreshPointList()
         pointSpinner.setSelection(selectedPoint)
 
         info.text =
             "محل تصویری نقطه ${point.optString("name")} ثبت شد.\n" +
-            "Pixel X = $originalX\nPixel Y = $originalY"
+            "Pixel X = $originalX\n" +
+            "Pixel Y = $originalY"
     }
 
     private fun restoreImage() {
@@ -294,7 +337,8 @@ class MainActivity : Activity() {
                 imageUri = Uri.parse(saved)
                 displayImage(imageUri!!)
             } catch (e: Exception) {
-                info.text = "برای نمایش عکس ذخیره‌شده، دوباره آن را انتخاب کن."
+                info.text =
+                    "برای نمایش عکس ذخیره‌شده، دوباره آن را انتخاب کن."
             }
         }
     }
@@ -310,6 +354,7 @@ class MainActivity : Activity() {
             }
 
             sampleSize = 1
+
             while (
                 bounds.outWidth / sampleSize > 2500 ||
                 bounds.outHeight / sampleSize > 2500
@@ -321,13 +366,16 @@ class MainActivity : Activity() {
                 inSampleSize = sampleSize
             }
 
-            val bitmap: Bitmap = contentResolver.openInputStream(uri).use {
-                BitmapFactory.decodeStream(it, null, options)
-            } ?: throw Exception("تصویر قابل خواندن نیست")
+            val bitmap: Bitmap =
+                contentResolver.openInputStream(uri).use {
+                    BitmapFactory.decodeStream(it, null, options)
+                } ?: throw Exception("تصویر قابل خواندن نیست")
 
             imageView.setImageBitmap(bitmap)
+
             info.text =
-                "عکس بارگذاری شد. یک نقطه را از فهرست انتخاب کن و محل آن را روی عکس لمس کن."
+                "عکس بارگذاری شد. با دو انگشت زوم کن و نقطه را لمس کن."
+
         } catch (e: Exception) {
             info.text = "خطا در باز کردن عکس: ${e.message}"
         }
@@ -343,6 +391,7 @@ class MainActivity : Activity() {
 
         if (requestCode == 100 && resultCode == RESULT_OK) {
             data?.data?.let { uri ->
+
                 try {
                     contentResolver.takePersistableUriPermission(
                         uri,
@@ -351,12 +400,262 @@ class MainActivity : Activity() {
                 } catch (_: Exception) {}
 
                 imageUri = uri
+
                 getPreferences(MODE_PRIVATE)
                     .edit()
                     .putString("image_uri", uri.toString())
                     .apply()
 
                 displayImage(uri)
+            }
+        }
+    }
+
+    // نمای تصویر با قابلیت زوم و جابه‌جایی
+
+    inner class ZoomImageView(
+        context: android.content.Context
+    ) : ImageView(context) {
+
+        private val matrixValues = FloatArray(9)
+
+        private val imageMatrixValue = Matrix()
+
+        private var baseScale = 1f
+        private var currentScale = 1f
+
+        private var lastX = 0f
+        private var lastY = 0f
+
+        private var downX = 0f
+        private var downY = 0f
+
+        private var moved = false
+        private var scaling = false
+
+        var onImageTap: ((Float, Float) -> Unit)? = null
+
+        private val scaleDetector =
+            ScaleGestureDetector(
+                context,
+                object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+
+                    override fun onScaleBegin(
+                        detector: ScaleGestureDetector
+                    ): Boolean {
+                        scaling = true
+                        moved = true
+                        return true
+                    }
+
+                    override fun onScale(
+                        detector: ScaleGestureDetector
+                    ): Boolean {
+
+                        val factor = detector.scaleFactor
+
+                        val newScale = (currentScale * factor)
+                            .coerceIn(baseScale, baseScale * 8f)
+
+                        val actualFactor = newScale / currentScale
+
+                        imageMatrixValue.postScale(
+                            actualFactor,
+                            actualFactor,
+                            detector.focusX,
+                            detector.focusY
+                        )
+
+                        currentScale = newScale
+
+                        fixBounds()
+                        imageMatrix = imageMatrixValue
+
+                        return true
+                    }
+                }
+            )
+
+        init {
+            scaleType = ScaleType.MATRIX
+            isClickable = true
+        }
+
+        override fun setImageBitmap(bitmap: Bitmap?) {
+            super.setImageBitmap(bitmap)
+
+            post {
+                resetZoom()
+            }
+        }
+
+        fun resetZoom() {
+            val drawable = drawable ?: return
+
+            if (width <= 0 || height <= 0) return
+
+            val imageWidth = drawable.intrinsicWidth.toFloat()
+            val imageHeight = drawable.intrinsicHeight.toFloat()
+
+            if (imageWidth <= 0 || imageHeight <= 0) return
+
+            val scale = min(
+                width / imageWidth,
+                height / imageHeight
+            )
+
+            baseScale = scale
+            currentScale = scale
+
+            val left = (width - imageWidth * scale) / 2f
+            val top = (height - imageHeight * scale) / 2f
+
+            imageMatrixValue.reset()
+
+            imageMatrixValue.setScale(scale, scale)
+            imageMatrixValue.postTranslate(left, top)
+
+            imageMatrix = imageMatrixValue
+            invalidate()
+        }
+
+        private fun fixBounds() {
+            val drawable = drawable ?: return
+
+            val rect = RectF(
+                0f,
+                0f,
+                drawable.intrinsicWidth.toFloat(),
+                drawable.intrinsicHeight.toFloat()
+            )
+
+            imageMatrixValue.mapRect(rect)
+
+            var dx = 0f
+            var dy = 0f
+
+            if (rect.width() <= width) {
+                dx = width / 2f - rect.centerX()
+            } else if (rect.left > 0f) {
+                dx = -rect.left
+            } else if (rect.right < width) {
+                dx = width - rect.right
+            }
+
+            if (rect.height() <= height) {
+                dy = height / 2f - rect.centerY()
+            } else if (rect.top > 0f) {
+                dy = -rect.top
+            } else if (rect.bottom < height) {
+                dy = height - rect.bottom
+            }
+
+            imageMatrixValue.postTranslate(dx, dy)
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+
+            scaleDetector.onTouchEvent(event)
+
+            when (event.actionMasked) {
+
+                MotionEvent.ACTION_DOWN -> {
+                    lastX = event.x
+                    lastY = event.y
+
+                    downX = event.x
+                    downY = event.y
+
+                    moved = false
+                    scaling = false
+
+                    return true
+                }
+
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    moved = true
+                    scaling = true
+                    return true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+
+                    if (event.pointerCount == 1 && !scaling) {
+
+                        val dx = event.x - lastX
+                        val dy = event.y - lastY
+
+                        if (
+                            kotlin.math.abs(event.x - downX) > 8f ||
+                            kotlin.math.abs(event.y - downY) > 8f
+                        ) {
+                            moved = true
+                        }
+
+                        if (moved) {
+                            imageMatrixValue.postTranslate(dx, dy)
+                            fixBounds()
+                            imageMatrix = imageMatrixValue
+                        }
+                    }
+
+                    lastX = event.x
+                    lastY = event.y
+
+                    return true
+                }
+
+                MotionEvent.ACTION_POINTER_UP -> {
+                    scaling = false
+
+                    if (event.pointerCount > 1) {
+                        val index =
+                            if (event.actionIndex == 0) 1 else 0
+
+                        lastX = event.getX(index)
+                        lastY = event.getY(index)
+                    }
+
+                    return true
+                }
+
+                MotionEvent.ACTION_UP -> {
+
+                    if (!moved && !scaling) {
+                        onImageTap?.invoke(event.x, event.y)
+                    }
+
+                    scaling = false
+                    performClick()
+
+                    return true
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    scaling = false
+                    moved = true
+                    return true
+                }
+            }
+
+            return true
+        }
+
+        override fun performClick(): Boolean {
+            super.performClick()
+            return true
+        }
+
+        override fun onSizeChanged(
+            w: Int,
+            h: Int,
+            oldw: Int,
+            oldh: Int
+        ) {
+            super.onSizeChanged(w, h, oldw, oldh)
+
+            if (drawable != null) {
+                resetZoom()
             }
         }
     }
